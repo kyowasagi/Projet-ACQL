@@ -12,7 +12,7 @@ Install [Git for Windows](https://git-scm.com/downloads) and [Docker Desktop](ht
 
 ### Get the project
 
-If the repository is private, the owner must first invite your GitHub account as a collaborator. In PowerShell, run:
+In PowerShell (vscode terminal), run:
 
 ```powershell
 git clone https://github.com/kyowasagi/Projet-ACQL.git
