@@ -1,59 +1,41 @@
-const http = require('node:http');
-const fs = require('node:fs');
-const path = require('node:path');
-const { URL } = require('node:url');
-const { randomUUID } = require('node:crypto');
-
-const staticDir = path.join(__dirname, 'public');
-const demo = [
-  {id:'street-1',name:'Rue des Écoles',kind:'street',lat:36.7111,lon:4.0459,capacity:12,available:5,pricePerHour:80},
-  {id:'street-2',name:'Boulevard principal',kind:'street',lat:36.7130,lon:4.0470,capacity:18,available:2,pricePerHour:100},
-  {id:'garage-1',name:'Parking mairie',kind:'garage',lat:36.7099,lon:4.0436,capacity:40,available:14,pricePerHour:120},
-  {id:'garage-2',name:'Parking du marché',kind:'garage',lat:36.7141,lon:4.0418,capacity:25,available:0,pricePerHour:90}
-];
-const state = {spots: structuredClone(demo), reservations: [], residentRequests: []};
-const json = (res, status, data) => { res.writeHead(status, {'content-type':'application/json; charset=utf-8','access-control-allow-origin':'*'}); res.end(JSON.stringify(data)); };
-const distance = (a,b) => { const r=6371000, rad=x=>x*Math.PI/180, dLat=rad(b.lat-a.lat), dLon=rad(b.lon-a.lon); const h=Math.sin(dLat/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dLon/2)**2; return 2*r*Math.asin(Math.sqrt(h)); };
-function body(req){return new Promise((resolve,reject)=>{let s='';req.on('data',c=>s+=c);req.on('end',()=>{try{resolve(s?JSON.parse(s):{});}catch{reject(Error('Invalid JSON'));}});});}
-const server = http.createServer(async (req,res)=>{
-  const u=new URL(req.url,'http://localhost');
-  if(req.method==='OPTIONS'){res.writeHead(204,{'access-control-allow-origin':'*','access-control-allow-methods':'GET,POST,PATCH,OPTIONS','access-control-allow-headers':'content-type'});return res.end();}
-  try {
-    if(u.pathname==='/api/spots'&&req.method==='GET'){
-      const lat=Number(u.searchParams.get('lat')||36.711),lon=Number(u.searchParams.get('lon')||4.045),radius=Number(u.searchParams.get('radius')||5000);
-      return json(res,200,state.spots.map(s=>({...s,distanceMeters:Math.round(distance({lat,lon},s))})).filter(s=>s.distanceMeters<=radius).sort((a,b)=>a.distanceMeters-b.distanceMeters));
-    }
-    if(u.pathname==='/api/reservations'&&req.method==='GET')return json(res,200,state.reservations);
-    if(u.pathname==='/api/reservations'&&req.method==='POST'){
-      const b=await body(req),spot=state.spots.find(s=>s.id===b.spotId),minutes=Number(b.minutes);
-      if(!spot)return json(res,404,{error:'Parking location not found'});
-      if(!Number.isInteger(minutes)||minutes<15||minutes>480)return json(res,400,{error:'Duration must be 15 to 480 minutes'});
-      if(spot.available<1)return json(res,409,{error:'No spaces currently available'});
-      const item={id:randomUUID(),spotId:spot.id,spotName:spot.name,minutes,amount:Math.ceil(spot.pricePerHour*minutes/60),status:'reserved',createdAt:new Date().toISOString()};
-      spot.available--;state.reservations.unshift(item);return json(res,201,item);
-    }
-    if(u.pathname.startsWith('/api/reservations/')&&req.method==='POST'){
-      const id=u.pathname.split('/')[3],item=state.reservations.find(x=>x.id===id);
-      if(!item)return json(res,404,{error:'Reservation not found'});
-      if(u.pathname.endsWith('/pay')){item.status='paid (demo)';return json(res,200,{...item,payment:'Mock payment only; no card data was collected'});}
-      if(u.pathname.endsWith('/cancel')){if(item.status!=='cancelled'){item.status='cancelled';const s=state.spots.find(x=>x.id===item.spotId);if(s)s.available++;}return json(res,200,item);}
-    }
-    if(u.pathname==='/api/resident-requests'&&req.method==='POST'){
-      const b=await body(req);if(!b.name||!b.email||!b.address)return json(res,400,{error:'Name, email, and address are required'});
-      const item={id:randomUUID(),name:b.name,email:b.email,address:b.address,status:'pending review'};state.residentRequests.push(item);return json(res,201,item);
-    }
-    if(u.pathname==='/api/resident-requests'&&req.method==='GET')return json(res,200,state.residentRequests);
-    if(u.pathname.startsWith('/api/resident-requests/')&&req.method==='PATCH'){
-      const item=state.residentRequests.find(x=>x.id===u.pathname.split('/')[3]),b=await body(req);if(!item)return json(res,404,{error:'Request not found'});
-      if(!['approved','rejected'].includes(b.status))return json(res,400,{error:'Status must be approved or rejected'});item.status=b.status;return json(res,200,item);
-    }
-    if(u.pathname.startsWith('/api/'))return json(res,404,{error:'API route not found'});
-    const requested=u.pathname==='/'?'index.html':decodeURIComponent(u.pathname.slice(1)),file=path.resolve(staticDir,requested);
-    if(!file.startsWith(staticDir+path.sep))return json(res,403,{error:'Forbidden'});
-    if(!fs.existsSync(file)||!fs.statSync(file).isFile())return json(res,404,{error:'Not found'});
-    const type={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml'}[path.extname(file)]||'application/octet-stream';
-    res.writeHead(200,{'content-type':type});fs.createReadStream(file).pipe(res);
-  } catch(e){json(res,400,{error:e.message});}
-});
-if(require.main===module)server.listen(process.env.PORT||3000,()=>console.log(`Smart Park: http://localhost:${process.env.PORT||3000}`));
-module.exports={server,state,demo,distance};
+const express=require('express');
+const helmet=require('helmet');
+const {rateLimit}=require('express-rate-limit');
+const {Pool}=require('pg');
+const {randomBytes,randomUUID,scryptSync,timingSafeEqual,createHmac}=require('node:crypto');
+const fs=require('node:fs');const path=require('node:path');
+const app=express();const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.PGSSL==='true'?{rejectUnauthorized:true}:undefined,max:10});
+const secret=process.env.SESSION_SECRET;if(!secret||secret.length<32)throw new Error('Set SESSION_SECRET to a random value of at least 32 characters');
+const production=process.env.NODE_ENV==='production';
+app.disable('x-powered-by');app.set('trust proxy',production?1:false);app.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'self'"],styleSrc:["'self'","'unsafe-inline'"],scriptSrc:["'self'"],imgSrc:["'self'","data:","https://tile.openstreetmap.org"],connectSrc:["'self'"],objectSrc:["'none'"],upgradeInsecureRequests:production?[]:null}}}));app.use(express.json({limit:'7mb'}));app.use(express.static(path.join(__dirname,'public'),{index:'index.html',maxAge:0,setHeaders(res){res.setHeader('Cache-Control','no-store, max-age=0, must-revalidate');}}));
+const authLimit=rateLimit({windowMs:15*60*1000,limit:15,standardHeaders:true,legacyHeaders:false});
+const residentUploadLimit=rateLimit({windowMs:60*60*1000,limit:5,standardHeaders:true,legacyHeaders:false});
+function hashPass(password,salt=randomBytes(16).toString('hex')){return `${salt}:${scryptSync(password,salt,64).toString('hex')}`;}
+function verifyPass(password,stored){const [salt,hex]=stored.split(':');const a=scryptSync(password,salt,64),b=Buffer.from(hex,'hex');return a.length===b.length&&timingSafeEqual(a,b);}
+function sign(id){return `${id}.${createHmac('sha256',secret).update(id).digest('hex')}`;}
+function token(req){const c=req.headers.cookie||'';const m=c.match(/(?:^|; )sp_session=([^;]+)/);return m?decodeURIComponent(m[1]):null;}
+async function userFrom(req){const t=token(req);if(!t)return null;const [id,sig]=t.split('.');if(!id||!sig)return null;const expected=createHmac('sha256',secret).update(id).digest('hex');if(sig.length!==expected.length||!timingSafeEqual(Buffer.from(sig),Buffer.from(expected)))return null;const q=await pool.query("SELECT u.id,u.name,u.email,u.role,EXISTS(SELECT 1 FROM resident_application a WHERE a.user_id=u.id AND a.status='approved') AS discount_active FROM app_session s JOIN app_user u ON u.id=s.user_id WHERE s.id=$1 AND s.expires_at>now()",[id]);return q.rows[0]||null;}
+function setCookie(res,id,secure=false){res.setHeader('Set-Cookie',`sp_session=${encodeURIComponent(sign(id))}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${secure?'; Secure':''}`);}
+function clearCookie(res,secure=false){res.setHeader('Set-Cookie',`sp_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure?'; Secure':''}`);}
+const requireUser=async(req,res,next)=>{try{req.user=await userFrom(req);if(!req.user)return res.status(401).json({error:'Sign in required'});next();}catch(e){next(e);}};
+const requireAdmin=(req,res,next)=>req.user?.role==='admin'?next():res.status(403).json({error:'Administrator access required'});
+const safeUser=u=>({id:u.id,name:u.name,email:u.email,role:u.role,discountActive:!!u.discount_active});
+async function expireReservations(){await pool.query(`WITH ended AS (UPDATE parking_reservation SET status='expired' WHERE status='reserved' AND ends_at<=now() RETURNING parking_location_id), counts AS (SELECT parking_location_id,count(*)::int AS n FROM ended GROUP BY parking_location_id) UPDATE parking_location p SET available=least(p.capacity,p.available+c.n),updated_at=now() FROM counts c WHERE p.id=c.parking_location_id`);}
+app.get('/api/health',async(req,res)=>{try{await pool.query('SELECT 1');res.json({ok:true});}catch{res.status(503).json({ok:false});}});
+app.get('/api/me',async(req,res,next)=>{try{const u=await userFrom(req);res.json({user:u?safeUser(u):null});}catch(e){next(e);}});
+app.post('/api/register',authLimit,async(req,res,next)=>{try{const {name,email,password}=req.body||{};if(typeof name!=='string'||name.trim().length<2||name.length>100||typeof email!=='string'||email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||typeof password!=='string'||password.length<12||password.length>200)return res.status(400).json({error:'Use a name, valid email, and password of 12–200 characters'});const u=(await pool.query('INSERT INTO app_user(name,email,password_hash) VALUES($1,lower($2),$3) RETURNING id,name,email,role',[name.trim(),email,hashPass(password)])).rows[0];const sid=randomUUID();await pool.query("INSERT INTO app_session(id,user_id,expires_at) VALUES($1,$2,now()+interval '7 days')",[sid,u.id]);setCookie(res,sid,req.secure);res.status(201).json({user:safeUser(u)});}catch(e){if(e.code==='23505')return res.status(409).json({error:'An account with that email already exists'});next(e);}});
+app.post('/api/login',authLimit,async(req,res,next)=>{try{const {email,password}=req.body||{};const q=await pool.query('SELECT id,name,email,role,password_hash FROM app_user WHERE email=lower($1)',[String(email||'').trim()]);if(!q.rows[0]||typeof password!=='string'||!verifyPass(password,q.rows[0].password_hash))return res.status(401).json({error:'Email or password is incorrect'});const u=q.rows[0],sid=randomUUID();await pool.query("INSERT INTO app_session(id,user_id,expires_at) VALUES($1,$2,now()+interval '7 days')",[sid,u.id]);setCookie(res,sid,req.secure);res.json({user:safeUser(u)});}catch(e){next(e);}});
+app.post('/api/logout',async(req,res,next)=>{try{const t=token(req),id=t?.split('.')[0];if(id)await pool.query('DELETE FROM app_session WHERE id=$1',[id]);clearCookie(res,req.secure);res.status(204).end();}catch(e){next(e);}});
+app.get('/api/spots',async(req,res,next)=>{try{const lat=Number(req.query.lat??36.711),lon=Number(req.query.lon??4.045),radius=Math.min(Math.max(Number(req.query.radius??5000),100),20000);if(!Number.isFinite(lat)||!Number.isFinite(lon)||lat<-90||lat>90||lon<-180||lon>180)return res.status(400).json({error:'Invalid coordinates'});const q=await pool.query(`SELECT id,name,kind,capacity,available,price_per_hour AS "pricePerHour",data_source AS "dataSource",availability_verified AS "availabilityVerified",source_url AS "sourceUrl",ST_Y(position::geometry) AS lat,ST_X(position::geometry) AS lon,round(ST_Distance(position,ST_SetSRID(ST_MakePoint($1,$2),4326)::geography)) AS "distanceMeters" FROM parking_location WHERE is_active=true AND ST_DWithin(position,ST_SetSRID(ST_MakePoint($1,$2),4326)::geography,$3) ORDER BY position <-> ST_SetSRID(ST_MakePoint($1,$2),4326)::geography`,[lon,lat,radius]);res.json(q.rows);}catch(e){next(e);}});
+app.post('/api/reservations',requireUser,async(req,res,next)=>{const client=await pool.connect();try{const minutes=Number(req.body?.minutes),spotId=String(req.body?.spotId||'');if(!Number.isInteger(minutes)||minutes<15||minutes>480)return res.status(400).json({error:'Duration must be 15 to 480 minutes'});await client.query('BEGIN');const spot=(await client.query('SELECT id,name,available,price_per_hour,data_source,availability_verified FROM parking_location WHERE id=$1 AND is_active=true FOR UPDATE',[spotId])).rows[0];if(!spot){await client.query('ROLLBACK');return res.status(404).json({error:'Parking location not found'});}if(spot.data_source!=='test'&&!spot.availability_verified){await client.query('ROLLBACK');return res.status(409).json({error:'Availability for this location has not been verified by an operator'});}if(spot.available<1){await client.query('ROLLBACK');return res.status(409).json({error:'No spaces currently available'});}const resident=(await client.query("SELECT status FROM resident_application WHERE user_id=$1 AND status='approved' ORDER BY reviewed_at DESC LIMIT 1",[req.user.id])).rows[0];const factor=resident?.status==='approved'?0.5:1;const amount=(Number(spot.price_per_hour)*minutes/60*factor).toFixed(2);const r=(await client.query("INSERT INTO parking_reservation(user_id,parking_location_id,starts_at,ends_at,amount,status) VALUES($1,$2,now(),now()+($3||' minutes')::interval,$4,'reserved') RETURNING id,parking_location_id AS \"spotId\",ends_at AS \"endsAt\",amount,status",[req.user.id,spot.id,minutes,amount])).rows[0];await client.query('UPDATE parking_location SET available=available-1 WHERE id=$1',[spot.id]);await client.query('COMMIT');res.status(201).json({...r,spotName:spot.name});}catch(e){await client.query('ROLLBACK');next(e);}finally{client.release();}});
+app.get('/api/reservations',requireUser,async(req,res,next)=>{try{const q=await pool.query('SELECT r.id,r.parking_location_id AS "spotId",p.name AS "spotName",r.starts_at AS "startsAt",r.ends_at AS "endsAt",r.amount,r.status FROM parking_reservation r JOIN parking_location p ON p.id=r.parking_location_id WHERE r.user_id=$1 ORDER BY r.starts_at DESC',[req.user.id]);res.json(q.rows);}catch(e){next(e);}});
+app.post('/api/reservations/:id/cancel',requireUser,async(req,res,next)=>{const c=await pool.connect();try{await c.query('BEGIN');const q=await c.query("UPDATE parking_reservation SET status='cancelled' WHERE id=$1 AND user_id=$2 AND status='reserved' AND ends_at>now() RETURNING parking_location_id",[req.params.id,req.user.id]);if(!q.rowCount){await c.query('ROLLBACK');return res.status(409).json({error:'Reservation cannot be cancelled'});}await c.query('UPDATE parking_location SET available=least(capacity,available+1) WHERE id=$1',[q.rows[0].parking_location_id]);await c.query('COMMIT');res.json({ok:true});}catch(e){await c.query('ROLLBACK');next(e);}finally{c.release();}});
+function parseEvidence(e){if(!e||!['application/pdf','image/png','image/jpeg'].includes(e.mimeType)||typeof e.data!=='string'||e.data.length>7_000_000||!/^[A-Za-z0-9+/]+={0,2}$/.test(e.data))return null;const data=Buffer.from(e.data,'base64');if(!data.length||data.length>5*1024*1024||data.toString('base64').replace(/=+$/,'')!==e.data.replace(/=+$/,''))return null;const ok=e.mimeType==='application/pdf'?data.subarray(0,5).toString()==='%PDF-':e.mimeType==='image/png'?data.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):data[0]===255&&data[1]===216&&data[2]===255;return ok?{mime:e.mimeType,data}:null;}
+app.post('/api/resident-requests',residentUploadLimit,requireUser,async(req,res,next)=>{try{const address=String(req.body?.address||'').trim(),evidence=parseEvidence(req.body?.evidence);if(address.length<5||address.length>500)return res.status(400).json({error:'Enter a valid address (5–500 characters)'});if(!evidence)return res.status(400).json({error:'Upload a valid PDF, PNG, or JPEG proof of address (maximum 5 MB)'});const r=await pool.query("INSERT INTO resident_application(user_id,address,evidence_mime,evidence_data) VALUES($1,$2,$3,$4) RETURNING id,status,submitted_at AS \"submittedAt\"",[req.user.id,address,evidence.mime,evidence.data]);res.status(201).json(r.rows[0]);}catch(e){if(e.code==='23505')return res.status(409).json({error:'You already have an open resident request'});next(e);}});
+app.get('/api/resident-requests/:id/document',requireUser,requireAdmin,async(req,res,next)=>{try{const q=await pool.query("SELECT evidence_mime,evidence_data FROM resident_application WHERE id=$1 AND status='pending'",[req.params.id]);const row=q.rows[0];if(!row?.evidence_data)return res.status(404).json({error:'Pending proof not found'});const ext=row.evidence_mime==='application/pdf'?'pdf':row.evidence_mime==='image/png'?'png':'jpg';res.set({'Cache-Control':'no-store','Content-Type':'application/octet-stream','Content-Disposition':`attachment; filename=proof-of-residence.${ext}`,'X-Content-Type-Options':'nosniff'});res.send(row.evidence_data);}catch(e){next(e);}});
+app.get('/api/resident-requests',requireUser,async(req,res,next)=>{try{const q=req.user.role==='admin'?await pool.query('SELECT a.id,u.name,u.email,a.address,a.status,a.submitted_at AS "submittedAt",(a.evidence_data IS NOT NULL) AS "hasEvidence" FROM resident_application a JOIN app_user u ON u.id=a.user_id ORDER BY a.submitted_at DESC'):await pool.query('SELECT id,address,status,submitted_at AS "submittedAt" FROM resident_application WHERE user_id=$1 ORDER BY submitted_at DESC',[req.user.id]);res.json(q.rows);}catch(e){next(e);}});
+app.patch('/api/resident-requests/:id',requireUser,requireAdmin,async(req,res,next)=>{try{const status=req.body?.status;if(!['approved','rejected'].includes(status))return res.status(400).json({error:'Status must be approved or rejected'});const q=await pool.query('UPDATE resident_application SET status=$1,reviewed_at=now(),reviewed_by=$2,evidence_data=NULL,evidence_mime=NULL WHERE id=$3 RETURNING id,status',[status,req.user.id,req.params.id]);if(!q.rowCount)return res.status(404).json({error:'Request not found'});res.json(q.rows[0]);}catch(e){next(e);}});
+app.use('/api',(_req,res)=>res.status(404).json({error:'API route not found'}));
+app.use((err,req,res,next)=>{console.error(err);if(res.headersSent)return next(err);res.status(500).json({error:'Server error'});});
+const port=Number(process.env.PORT||3000);if(require.main===module){const timer=setInterval(()=>expireReservations().catch(e=>console.error('Reservation expiry task failed',e.message)),60_000);timer.unref();app.listen(port,'0.0.0.0',()=>{expireReservations().catch(e=>console.error('Initial reservation expiry task failed',e.message));console.log(`Smart Park listening on ${port}`)});}
+module.exports={app,pool,hashPass,verifyPass,expireReservations};

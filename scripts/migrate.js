@@ -1,0 +1,3 @@
+const fs=require('node:fs'),path=require('node:path');const {Pool}=require('pg');
+const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.PGSSL==='true'?{rejectUnauthorized:true}:undefined});
+(async()=>{const c=await pool.connect();try{await c.query('BEGIN');await c.query('CREATE EXTENSION IF NOT EXISTS pgcrypto');await c.query(fs.readFileSync(path.join(__dirname,'../database/schema.sql'),'utf8'));await c.query('COMMIT');console.log('Database schema is ready.');}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();await pool.end();}})().catch(e=>{console.error(e.message);process.exitCode=1;});

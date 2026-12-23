@@ -1,107 +1,103 @@
 # Smart Park
 
-A student prototype for the M1 ISI ACQL mini-project. It demonstrates parking search, reservations, a mock payment flow, and resident discount requests. Parking data is sample data stored in memory.
+Smart Park is a student project MVP for parking discovery, reservations, and resident discount review. This revision adds PostgreSQL/PostGIS persistence, account registration and login, signed HTTP-only sessions, admin-only resident review, and transactional reservation inventory updates.
 
-## Requirements
+The interface is separated into Home, Find Parking, Reservations, Resident Discount, Admin Review, and Project Information pages. It includes a persisted light/dark theme toggle, navigation dropdown, parking-type/radius filters, browser geolocation search, booking estimates, cancellation, resident-request status, and an optional browser reminder while the reservations page remains open.
 
-- Windows 10 or 11
-- Node.js 20 or newer (includes npm)
-- Git, if you plan to push changes to GitHub
-- VS Code (recommended)
+## Run locally on Windows
 
-## Install Node.js on Windows
+### Install
 
-1. Download the **LTS Windows Installer (.msi)** from [nodejs.org/en/download](https://nodejs.org/en/download).
-2. Run the installer and keep the option to add Node.js to `PATH` enabled.
-3. Finish installation, then close and reopen VS Code. Existing terminal windows do not refresh their `PATH` automatically.
-4. In VS Code, choose **Terminal → New Terminal** and check:
+Install [Git for Windows](https://git-scm.com/downloads) and [Docker Desktop](https://docs.docker.com/get-docker/desktop/). Start Docker Desktop and wait for it to say it is running. Docker Desktop includes Docker Compose, so Node.js and PostgreSQL do not need to be installed for this setup. Install VS Code if you want to edit the project.
 
-   ```powershell
-   node --version
-   npm --version
-   ```
+### Get the project
 
-   Both commands should print version numbers. If `node` is still not recognized, restart Windows and try again. You do not need Chocolatey if you install Node with the official MSI.
-
-## Open and run the app
-
-1. In VS Code choose **File → Open Folder…** and open the folder containing this README, `server.js`, and `package.json`.
-2. Choose **Terminal → New Terminal**. Confirm the terminal is in the project folder. If it is not, change to it, for example:
-
-   ```powershell
-   cd "C:\Users\Administrator\Documents\Codex\2026-12-21\github-plugin-github-openai-curated-remote"
-   ```
-
-3. Start the server:
-
-   ```powershell
-   npm start
-   ```
-
-4. Open [http://localhost:3000](http://localhost:3000) in your browser.
-5. Leave the terminal running while using the app. To stop the server, click its terminal and press **Ctrl+C**.
-
-There are no third-party npm dependencies to install. If you see “address already in use,” another server is already using port 3000; stop it or start with another port:
+If the repository is private, the owner must first invite your GitHub account as a collaborator. In PowerShell, run:
 
 ```powershell
-$env:PORT=3001
-npm start
+git clone https://github.com/kyowasagi/Projet-ACQL.git
+cd Projet-ACQL
+code .
 ```
 
-Then open [http://localhost:3001](http://localhost:3001).
+### Set up and start it
 
-## Run the checks
-
-With the server stopped, run:
+From the project folder, copy the example environment file and create a unique session secret:
 
 ```powershell
-npm test
+Copy-Item .env.example .env
+$secret = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+(Get-Content .env) -replace '^SESSION_SECRET=.*$', "SESSION_SECRET=$secret" | Set-Content .env -Encoding ascii
 ```
 
-The checks cover listing spaces, reservations/payment/cancellation, and validation of invalid requests.
-
-## Push the project to GitHub
-
-The files are local until you push them. In GitHub, open your `Projet-ACQL` repository and copy its HTTPS URL from **Code**. In the VS Code terminal, run these commands from this project folder:
+Start the website and database:
 
 ```powershell
-git status
-git remote -v
+docker compose up -d --build
+docker compose ps
 ```
 
-If no remote is shown, connect this folder to the repository (adjust the URL if your owner/repo differs):
+Wait for the database to show **healthy** and the app to show **Up**. The database setup runs automatically. Open [http://localhost:3000](http://localhost:3000), then choose **Account → Create account** to make a local account. The parking listings are sample data for testing.
+
+### Stop, restart, or inspect it
+
+Run these commands from the project folder:
 
 ```powershell
-git init
-git branch -M main
-git remote add origin https://github.com/kyowasagi/Projet-ACQL.git
+docker compose logs --tail=80 app  # view app errors
+docker compose down                # stop app and database; keep local data
+docker compose up -d                # start them again later
+docker compose up -d --build        # rebuild after pulling code changes
 ```
 
-If `origin` exists but points to the wrong repository, update it:
+Each teammate has a separate local database. Do not share `.env` or commit it to GitHub. To intentionally erase local accounts and data too, use `docker compose down -v`.
+
+## Accounts and administrator
+
+Register through **Account → Create account**. A normal account can reserve, cancel future reservations, and submit one pending resident application. To grant a trusted account administrator rights in the Docker setup, run from the repository folder after the account has registered:
 
 ```powershell
-git remote set-url origin https://github.com/kyowasagi/Projet-ACQL.git
+docker compose exec app node scripts/promote-admin.js person@example.com
 ```
 
-Commit and push:
+Replace the email with that registered account's email. The admin tool is intentionally a command, not a public registration option. Never commit `.env` or put production secrets in GitHub.
+
+## Deploy with Docker
+
+Build and run the `Dockerfile` on a host that supports Docker and has a managed PostgreSQL 16 database with PostGIS enabled. Configure `DATABASE_URL`, a long random `SESSION_SECRET`, `NODE_ENV=production`, and `PORT` as the host’s secret/environment settings. Set `PGSSL=true` when required by your database vendor. Attach a persistent managed database; do not use the compose database for a public production deployment. The container runs migrations at startup. Use HTTPS at the host, a real backup policy, and a custom domain if desired.
+
+`docker-compose.yml` is for local development only. GitHub stores source and runs optional automation; GitHub Pages cannot host this Node API. To publish, push this repository to GitHub, create a Docker-capable web service at your chosen host, connect the repo, configure the environment variables above, and deploy. No hosting account is connected to this workspace, so no public deployment has been created.
+
+## Current limitations before real-world launch
+
+- The sample parking rows are not a live operator or sensor feed. Replace/refresh them through an authenticated partner integration before advertising availability.
+- Card payment is not enabled. The earlier mock-pay behavior has been removed. Choose a payment provider supported in the operating country, create its merchant account, and implement signed webhooks/idempotency before accepting money. Never collect or store card numbers directly.
+- Resident proofs can be submitted as PDF/PNG/JPEG (up to 5 MB), are accessible only to admins while a request is pending, and are deleted when it is approved or rejected. Resident addresses and account records still need an approved retention/deletion policy and privacy notices before production use. The 10-minute reminder is a local browser notification that only works while the reservations page stays open; there is no remote push service or extension/payment flow.
+- Rate limits are basic in-process limits; use a shared store when horizontally scaling. Add CSRF protection if auth moves cross-site or cookies change, and configure secure proxy behavior for the host.
+- Review privacy, local data-protection, consumer, tax, and parking rules with the project owner before serving real customers. The app is a deployable technical MVP, not an already integrated city service.
+
+## Requirements status
+
+| Requirement | Current state |
+| --- | --- |
+| Nearby street and garage availability | Search and filters work against sample/test rows. There is no live sensor/operator feed or real-time map, so live availability and no-delay updates are not met. |
+| Reserve a space | Reservations lock inventory transactionally for test rows. Production inventory needs a trusted operator feed and reservation integration. |
+| Pay by card and report declines | Not implemented. The app does not collect or store card numbers. Add a supported payment provider with hosted/tokenized checkout and signed webhook handling before taking payments. |
+| Resident 50% discount and agent approval | Address plus proof upload and admin approval are implemented. The proof is deleted after a decision; production still needs a documented privacy/retention policy. |
+| Ten-minute warning and remote extension | Browser reminders work only while the page is open. Remote push and extension are not implemented. |
+| 10,000 simultaneous users and uninterrupted peak service | Not met or load-tested. Local Compose runs one app instance and one database; a production architecture, capacity testing, monitoring, backups, and a defined availability target are required. |
+| Personal data and card safety | Card data is not collected. The prototype uses password hashing, HTTP-only sessions, and admin-only proof downloads, but these measures alone do not establish GDPR compliance. |
+
+## Useful commands
 
 ```powershell
-git add .
-git commit -m "Add Smart Park prototype"
-git push -u origin main
+npm.cmd test
+docker compose up -d --build
+docker compose ps
+docker compose logs --tail=80 app
+docker compose down
 ```
 
-Sign in to GitHub if asked. If Git reports that the remote has commits your local branch does not have, stop and resolve that history first; do not force-push. Once uploaded, collaborators with write access can clone the repo, create branches, and submit pull requests.
+### GitHub collaboration
 
-## What is and is not implemented
-
-- Parking locations and availability are seeded examples near a sample city center, not a live sensor feed.
-- The app has a list of nearby locations and links to OpenStreetMap; it does not render an interactive map itself.
-- Reservations, mock payment status, and resident applications live only in server memory and reset when the server stops.
-- “Mock pay” never asks for or stores card information. It only changes the reservation status.
-- Resident requests require manual review. The demo does not yet apply the approved 50% discount to a charge.
-- There is no login or authorization. Review controls are for a local classroom demo only; do not expose this server publicly.
-- Parking session reminders, real payment integration, real-time sensors, production database connectivity, and deployment are not implemented.
-- `database/schema.sql` is a proposed PostgreSQL/PostGIS schema. It is not currently connected to the app.
-
-The course brief also calls for a requirements and test-tools review, requirements specification with ambiguities and acceptance criteria, application/database design, test evidence, generated code documentation, a written report, and an oral presentation. Track team roles and contributions in GitHub issues or project documentation.
+Make a feature branch, commit, and open a pull request. Do not commit `.env`, payment secrets, database credentials, or real resident information. Use issues to track the live feed, payment adapter, reminders, privacy requirements, and production operations.
