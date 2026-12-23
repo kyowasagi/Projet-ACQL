@@ -1,0 +1,9 @@
+{
+  "name": "smart-park",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Smart Park parking MVP",
+  "scripts": { "start": "node server.js", "test": "node test/app.test.js", "migrate": "node scripts/migrate.js" },
+  "dependencies": { "express": "^5.1.0", "pg": "^8.16.3", "helmet": "^8.1.0", "express-rate-limit": "^8.1.0" },
+  "engines": { "node": ">=20" }
+}
